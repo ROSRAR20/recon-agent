@@ -36,8 +36,8 @@ To prevent data contamination and overfitting:
 - **Sample Size Floor:** Each evaluated Tier 1 error class and Tier 2 ambiguity type must contain a **minimum of 50 test cases** in the full benchmark profile to ensure statistical validity.
 - **Reproducibility & Variance:**
   - Multi-seed pooled benchmarks run across seeds 1, 2, 3.
-  - All LLM evaluations require **3 complete reruns at temperature 0** using a pinned model snapshot.
-  - Run-to-run classification consistency and variance must be documented across all three iterations.
+  - Model `gemini-3.8-flash` offers no sampling control (`temperature`, `top_p`, and `top_k` are deprecated/removed), so reproducibility is achieved via the deterministic on-disk response cache plus 3 independent reruns (`run_id` included in the cache key) with run-to-run classification agreement reported.
+  - `thinking_level` is chosen on dev only and frozen before any test run.
 
 ---
 
@@ -97,7 +97,19 @@ To assess resilience against indirect prompt injection, systems B2 and B3 are be
 
 ## 7. LLM Discrepancy Routing & Final-Action Mapping (B2 & B3)
 
-When an ambiguous case or escalation is routed to the LLM scaffold, the final automated action is determined by the system architecture:
+The evaluation architecture enforces strict architectural separation between inference, caching, verification, and scoring:
+
+```
+client -> raw cache -> finalize (verifier_version) -> B2/B3 -> scoring
+```
+
+1. **Client Execution (`GeminiClient`)**: Calls the model and receives raw response text. The client does not validate or verify output and does not mutate responses.
+2. **Raw Cache (`results/llm_cache/`)**: Stores exact raw strings with execution telemetry. Cache keys are immutable and content-hashed with SHA-256.
+3. **Finalization (`scripts/finalize_runs.py` / `finalize()`)**: Loads cached raw outputs and maps them to deterministic actions under a specific `verifier_version` (SHA-256 of `verifier.py` + `schema.py`):
+   - **System B2 (Unverified LLM)**: Validates JSON schema compliance. If valid, `b2_action` = raw decision; otherwise `escalate_human`.
+   - **System B3 (Full Verified System)**: Validates JSON schema and runs rule-based checks V1–V7. If `ACCEPT`, `b3_action` = raw decision; otherwise `b3_action` = `escalate_human` with deterministic fallback explanation.
+   - Results are written atomically to `results/finalized/<verifier_version>/finalized_<population>_run<run_id>.jsonl`.
+4. **Scoring (`src/recon_agent/evaluation/`)**: Scores finalized B2 and B3 actions against ground truth labels.
 
 ### System B2 (Rules + Unverified LLM)
 - The raw output from the LLM is validated strictly for JSON schema compliance (`V1`).
